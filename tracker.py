@@ -2,12 +2,23 @@ import time
 import urllib.request
 import math
 from pathlib import Path
+import numpy as np
 
 import cv2
 import mediapipe as mp
+from pycaw.pycaw import AudioUtilities
+system_volume = AudioUtilities.GetSpeakers().EndpointVolume
 
 vision = mp.tasks.vision
 
+class Smoother:
+    def __init__(self, alpha=0.3):   
+        self.alpha, self.value = alpha, None
+
+    def update(self, x):
+        self.value = x if self.value is None else self.alpha * x + (1 - self.alpha) * self.value
+        return self.value
+    
 MODEL_PATH = Path("hand_landmarker.task")
 MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/"
@@ -19,8 +30,8 @@ if not MODEL_PATH.exists():
 
 options = vision.HandLandmarkerOptions(
     base_options=mp.tasks.BaseOptions(model_asset_path=str(MODEL_PATH)),
-    running_mode=vision.RunningMode.VIDEO,   # video mode = tracks between frames (faster, smoother)
-    num_hands=2,                             # set to 2 for two hands
+    running_mode=vision.RunningMode.VIDEO,   
+    num_hands=1,                            
     min_hand_detection_confidence=0.5,
     min_tracking_confidence=0.5,
 )
@@ -88,12 +99,17 @@ def draw_hand(frame, hand):
 
 
 def main():
-    cap = cv2.VideoCapture(0)   # Windows: cv2.VideoCapture(0, cv2.CAP_DSHOW)
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)    # smaller frames = higher FPS
+    cap = cv2.VideoCapture(0)  
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)    
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
 
     last_ts, prev_time = 0, time.time()
     with vision.HandLandmarker.create_from_options(options) as landmarker:
+        smoother = Smoother(0.25)
+        last_volume = -1
+        canvas = None
+        prev_point = None
+
         while cap.isOpened():
             ok, frame = cap.read()
             if not ok:
@@ -103,12 +119,11 @@ def main():
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
 
-            # Video mode requires strictly increasing timestamps in milliseconds.
             ts = max(last_ts + 1, int(time.monotonic() * 1000))
             last_ts = ts
             result = landmarker.detect_for_video(mp_image, ts)
 
-            for hand in result.hand_landmarks:   # empty list if no hand is visible
+            for hand in result.hand_landmarks:  
                 draw_hand(frame, hand)
                 ratio = pinch_calculate(hand)
 
@@ -125,7 +140,19 @@ def main():
 
                 if label:
                     cv2.putText(frame, label, (600, 100),
-                                cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 255, 0), 2)               
+                                cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 255, 0), 2)
+
+                volume = np.interp(ratio, [0.15, 1.0], [0, 100])
+                volume = smoother.update(volume)
+
+                bar_top, bar_bottom = 100, 300                      
+                fill_height = int(volume / 100 * 200)              
+                fill_top = bar_bottom - fill_height                
+
+                cv2.rectangle(frame, (30, bar_top), (60, bar_bottom), (255, 255, 255), 2)        
+                cv2.rectangle(frame, (30, fill_top), (60, bar_bottom), (0, 255, 0), -1)          
+                cv2.putText(frame, f"{int(volume)}%", (20, 330),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
 
 
             now = time.time()
@@ -145,4 +172,5 @@ def main():
 
 if __name__ == "__main__":
     main()
+
 
